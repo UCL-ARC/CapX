@@ -68,6 +68,34 @@ namespace PPMTool.Pages
         protected bool chartNeedsRegeneration = false;
 
         /// <summary>
+        /// Determines whether the page is currently operating in project mode.
+        /// Derived pages can extend the condition.
+        /// </summary>
+        protected virtual bool IsProjectMode() => PeopleChosen();
+
+        /// <summary>
+        /// Gets the mode-specific session storage key for the Include Finished setting.
+        /// </summary>
+        private string GetIncludeFinishedStorageKey()
+        {
+            var mode = IsProjectMode() ? "project" : "person";
+            return $"{GetStorageTag()}-include-finished-{mode}";
+        }
+
+        /// <summary>
+        /// Loads the Include Finished preference for the current chart mode.
+        /// Defaults to true in person mode and false in project mode.
+        /// </summary>
+        protected async Task LoadIncludeFinishedPreferenceAsync()
+        {
+            var storedValue = await SessionStorage.GetItemAsync<bool?>(
+                GetIncludeFinishedStorageKey()
+            );
+
+            includeFinished = storedValue ?? !IsProjectMode();
+        }
+
+        /// <summary>
         /// Change callback for unfunded switch
         /// </summary>
         protected async Task UnFundedSwitchChangedAsync(bool value)
@@ -95,7 +123,7 @@ namespace PPMTool.Pages
         {
             includeFinished = value;
             chartNeedsRegeneration = true;
-            await SessionStorage.SetItemAsync<bool?>($"{GetStorageTag()}-include-finished", value);
+            await SessionStorage.SetItemAsync<bool?>(GetIncludeFinishedStorageKey(), value);
         }
 
         /// <summary>
@@ -111,6 +139,9 @@ namespace PPMTool.Pages
         {
             var items = selectedOptions as IEnumerable<string>;
             Debug.WriteLine($"** Selected People: {(items != null ? string.Join('|', items) : "")}");
+
+            // Load the preferences for the current mode
+            await LoadIncludeFinishedPreferenceAsync();
             chartNeedsRegeneration = true;
 
             // Save the new state
@@ -338,7 +369,7 @@ namespace PPMTool.Pages
                     // Need some people for this to work
                     if (people.Count() == 0)
                     {
-                        LogError("People database is empty!");
+                        LogWarning("People database is empty!");
                         Debug.WriteLine("** No people registered in the database!");
                         return Task.CompletedTask;
                     }
@@ -619,19 +650,6 @@ namespace PPMTool.Pages
             chosenPeople = await SessionStorage.GetItemAsync<IEnumerable<string>>($"{GetStorageTag()}-chosen-people");
             Debug.WriteLine($"** From session storage: {(chosenPeople != null ? string.Join('|', chosenPeople) : "")}");
 
-            // If there is a query parameter then use it
-            if (FilterPersonId != null)
-            {
-                var matchingPerson = cachedPeople.FirstOrDefault(x => x.PersonId == FilterPersonId);
-                if (matchingPerson != null)
-                {
-                    chosenPeople = new List<string>
-                    {
-                        matchingPerson.Name
-                    };
-                }
-            }
-
             // Check that the boolean flags are not null (i.e. that they exist in session storage) before overwriting defaults
             var temp = await SessionStorage.GetItemAsync<bool?>($"{GetStorageTag()}-include-leavers");
             if (temp != null)
@@ -643,10 +661,32 @@ namespace PPMTool.Pages
             {
                 includeUnFunded = temp ?? false;
             }
-            temp = await SessionStorage.GetItemAsync<bool?>($"{GetStorageTag()}-include-finished");
-            if (temp != null)
+            await LoadIncludeFinishedPreferenceAsync();
+
+            // If there is a query parameter then use it
+            if (FilterPersonId != null)
             {
-                includeFinished = temp ?? false;
+                var matchingPerson = cachedPeople.FirstOrDefault(x => x.PersonId == FilterPersonId);
+                if (matchingPerson != null)
+                {
+                    // If the person has left and the user has not chosen to include leavers then show a notification
+                    if (!includeLeavers && matchingPerson.EndDate < DateTime.Today)
+                    {
+                        ShowNotification(new CapXNotificationMessage
+                        {
+                            Severity = NotificationSeverity.Error,
+                            Summary = "Unable to Filter",
+                            Detail = $"{matchingPerson.Name} has left. Turn on Include Leavers to view their capacity."
+                        });
+                    }
+                    else
+                    {
+                        chosenPeople = new List<string>
+                        {
+                            matchingPerson.Name
+                        };
+                    }
+                }
             }
 
             // Reload dropdowns sources
